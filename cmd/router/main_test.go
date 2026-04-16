@@ -18,8 +18,10 @@ package main
 
 import (
 	"bytes"
+	crand "crypto/rand"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -1033,4 +1035,59 @@ func TestServerTimeout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSplitterNilRoutePanicsWhenPointIs100(t *testing.T) {
+	w1, w2 := int64(20), int64(80)
+	routes := []v1alpha1.InferenceStep{
+		{
+			StepName: "model1",
+			InferenceTarget: v1alpha1.InferenceTarget{
+				ServiceURL: "http://example.com/model1",
+			},
+			Weight: &w1,
+		},
+		{
+			StepName: "model2",
+			InferenceTarget: v1alpha1.InferenceTarget{
+				ServiceURL: "http://example.com/model2",
+			},
+			Weight: &w2,
+		},
+	}
+	graphSpec := v1alpha1.InferenceGraphSpec{
+		Nodes: map[string]v1alpha1.InferenceRouter{
+			"root": {
+				RouterType: v1alpha1.Splitter,
+				Steps:      routes,
+			},
+		},
+	}
+
+	oldReader := crand.Reader
+	defer func() { crand.Reader = oldReader }()
+
+	crand.Reader = bytes.NewReader([]byte{100})
+	route := pickupRoute(routes)
+	require.Nil(t, route, "current implementation leaves point==100 unmatched")
+
+	crand.Reader = bytes.NewReader(bytes.Repeat([]byte{100}, 8))
+	require.Panics(t, func() {
+		_, _, _ = routeStep("root", graphSpec, []byte(`{"instances":[]}`), http.Header{})
+	})
+}
+
+func TestCryptoRandIntWith101CanReturn100(t *testing.T) {
+	const maxIterations = 100_000_000
+
+	for i := 0; i < maxIterations; i++ {
+		n, err := crand.Int(crand.Reader, big.NewInt(101))
+		require.NoError(t, err)
+		if n.Int64() == 100 {
+			t.Logf("observed 100 after %d iterations", i+1)
+			return
+		}
+	}
+
+	t.Fatalf("did not observe 100 in %d iterations", maxIterations)
 }
